@@ -26,7 +26,7 @@ If the profile exposes the plugin manager tool instead, use its `install_bundle`
 ## Verify after install
 
 - The sidebar guide **Approvals** opens a page with a **Refresh** button.
-- `GET /approval-center/api/health` is a same-origin, browser-authenticated route. It returns `{ "ok": true, "schemaVersion": 1 }` in the authenticated page context. A bare `curl` without browser authentication should be rejected; that is expected.
+- `GET /approval-center/api/health` is a same-origin, browser-authenticated route. It returns `{ "ok": true, "schemaVersion": 1 }` in the authenticated page context. A bare `curl` without browser authentication should be rejected; that is expected. The rejection mechanism has been verified by source inspection and unit tests; an end-to-end bare-`curl` response remains to be recorded after installation into a real profile.
 - The database file appears at `$DSH_HOME/plugin-data/approval-center/approvals.db` after the Host half starts.
 
 ## Configuration

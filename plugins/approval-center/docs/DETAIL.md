@@ -84,7 +84,7 @@ There is no Bot tool that records a user decision. A Bot cannot approve its own 
 
 ## HTTP API
 
-All routes are under `/approval-center/api` and are wrapped by `ctx.connection.requestRejection(req)`. A missing or invalid browser authentication gets 401/403 before the handler runs.
+All routes are under `/approval-center/api` and are wrapped by `ctx.connection.requestRejection(req)`. A missing or invalid browser authentication gets 401/403 before the handler runs. This rejection mechanism has been verified by source inspection and unit tests; the end-to-end unauthenticated `curl` response remains to be recorded after installation into a real profile.
 
 - `GET /health` → `{ ok: true, schemaVersion: 1 }`.
 - `GET /snapshot?limit=50` → recent batches with items and events.
@@ -137,6 +137,6 @@ Unexpected errors are logged to stderr only; response bodies do not include inte
 3. empty request-changes comment: `comment_required`;
 4. after revise, the old revision is `stale` and the new revision is accepted;
 5. an already approved item cannot be changed;
-6. a pending batch survives closing and reopening the database.
+6. a pending batch survives the parent process closing its server and store, followed by an independent Node.js process reopening the same database.
 
 The browser page itself is not driven by a browser automation tool in this environment. The client bundle is syntax-checked and its registration code is covered structurally; visual behavior must be checked once in a real DSH Web session after the user approves installation.

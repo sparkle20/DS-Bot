@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -148,10 +149,23 @@ async function main() {
   const restartBatch = store.submit({ title: 'Survives restart', items: [{ title: 'Pending after restart', summary: 'Still here.', risk: 'low', payload: { id: 5 } }] })
   await stop()
   store.close()
-  store = createStore(dbPath)
-  const restored = store.getBatch(restartBatch.batchId)
-  assert.equal(restored.status, 'pending')
-  assert.equal(restored.revision, 1)
+  const restored = JSON.parse(execFileSync(process.execPath, [
+    '--input-type=module',
+    '--eval',
+    `import { createStore } from ${JSON.stringify(new URL('../src/store.js', import.meta.url).href)}
+const store = createStore(process.argv[1])
+try {
+  const batch = store.getBatch(process.argv[2])
+  process.stdout.write(JSON.stringify({ pid: process.pid, batch }))
+} finally {
+  store.close()
+}`,
+    dbPath,
+    restartBatch.batchId,
+  ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }))
+  assert.notEqual(restored.pid, process.pid)
+  assert.equal(restored.batch.status, 'pending')
+  assert.equal(restored.batch.revision, 1)
   check('pending batch survived a process restart')
 
   process.stdout.write(`SMOKE PASS (${checks} checks)\n`)
