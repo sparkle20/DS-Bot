@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createStore } from '../src/store.js'
-import { decision, postJson, startServer, submitInput } from './helpers.js'
+import { decision, postJson, startServer, submitInput, temporaryDatabase } from './helpers.js'
 
 test('serves the snapshot and the decide endpoint', async t => {
   const store = createStore(':memory:')
@@ -14,7 +14,7 @@ test('serves the snapshot and the decide endpoint', async t => {
   const batch = store.submit(submitInput(3))
   const health = await fetch(`${server.base}/approval-center/api/health`)
   assert.equal(health.status, 200)
-  assert.deepEqual(await health.json(), { ok: true, schemaVersion: 1 })
+  assert.deepEqual(await health.json(), { ok: true, schemaVersion: 2 })
 
   const snapshot = await fetch(`${server.base}/approval-center/api/snapshot?limit=50`)
   assert.equal(snapshot.status, 200)
@@ -45,6 +45,33 @@ test('serves the snapshot and the decide endpoint', async t => {
     decision(approved.body.batch, batch.items[1].itemId, 'changes_requested', 2, 'please revise'))
   assert.equal(changed.response.status, 200)
   assert.equal(changed.body.batch.status, 'changes_requested')
+})
+
+test('maps a SQLite lock timeout to a retryable 503 response', async t => {
+  const dbPath = temporaryDatabase(t)
+  const locker = createStore(dbPath)
+  const store = createStore(dbPath)
+  const server = await startServer(store)
+  t.after(async () => {
+    try { locker.db.exec('ROLLBACK') } catch {}
+    await server.close()
+    store.close()
+    locker.close()
+  })
+
+  const batch = store.submit(submitInput(1))
+  const itemId = batch.items[0].itemId
+  store.db.exec('PRAGMA busy_timeout = 1')
+  locker.db.exec('BEGIN IMMEDIATE')
+  const locked = await postJson(server.base, '/approval-center/api/decide', decision(batch, itemId, 'approved'))
+  assert.equal(locked.response.status, 503)
+  assert.equal(locked.body.code, 'database_busy')
+  assert.equal(locked.body.retryable, true)
+
+  locker.db.exec('ROLLBACK')
+  const retried = await postJson(server.base, '/approval-center/api/decide', decision(batch, itemId, 'approved'))
+  assert.equal(retried.response.status, 200)
+  assert.equal(retried.body.receipt.decision, 'approved')
 })
 
 test('rejects malformed requests and unknown routes', async t => {

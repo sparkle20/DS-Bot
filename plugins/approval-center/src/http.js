@@ -12,6 +12,7 @@ function sendJson(res, status, value) {
 }
 
 function errorStatus(error) {
+  if (error.code === 'database_busy') return 503
   if (error.code === 'not_found') return 404
   if (error.code === 'comment_required') return 422
   if (error.code === 'too_large') return 413

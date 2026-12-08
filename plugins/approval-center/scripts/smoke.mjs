@@ -146,7 +146,13 @@ async function main() {
   assert.equal(relock.body.code, 'already_decided')
   check('an already approved item could not be changed')
 
-  const restartBatch = store.submit({ title: 'Survives restart', items: [{ title: 'Pending after restart', summary: 'Still here.', risk: 'low', payload: { id: 5 } }] })
+  const restartInput = {
+    title: 'Survives restart',
+    items: [{ title: 'Merge !170', summary: 'Retry the same MR submission.', risk: 'low', payload: { mrn: '!170', headSha: 'a'.repeat(40) } }],
+  }
+  const restartOrigin = { botId: 'bot-smoke', roomId: 'room-smoke', workId: 'W-smoke', sessionId: 'session-smoke' }
+  const restartBatch = store.submit(restartInput, restartOrigin)
+  const beforeRestartCount = store.listBatches(100).length
   await stop()
   store.close()
   const restored = JSON.parse(execFileSync(process.execPath, [
@@ -155,18 +161,23 @@ async function main() {
     `import { createStore } from ${JSON.stringify(new URL('../src/store.js', import.meta.url).href)}
 const store = createStore(process.argv[1])
 try {
-  const batch = store.getBatch(process.argv[2])
-  process.stdout.write(JSON.stringify({ pid: process.pid, batch }))
+  const batch = store.submit(JSON.parse(process.argv[3]), JSON.parse(process.argv[4]))
+  process.stdout.write(JSON.stringify({ pid: process.pid, batch, batchCount: store.listBatches(100).length }))
 } finally {
   store.close()
 }`,
     dbPath,
     restartBatch.batchId,
+    JSON.stringify(restartInput),
+    JSON.stringify(restartOrigin),
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }))
   assert.notEqual(restored.pid, process.pid)
   assert.equal(restored.batch.status, 'pending')
   assert.equal(restored.batch.revision, 1)
   check('pending batch survived a process restart')
+  assert.equal(restored.batch.batchId, restartBatch.batchId)
+  assert.equal(restored.batchCount, beforeRestartCount)
+  check('MR submission retry in another process returned the original batch without a duplicate')
 
   process.stdout.write(`SMOKE PASS (${checks} checks)\n`)
 }

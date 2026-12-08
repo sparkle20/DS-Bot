@@ -54,12 +54,18 @@ test('registers exactly the five Bot tools and one authenticated route', async t
   assert.equal(fake.routes[0].path, '/approval-center/api')
 
   const submit = fake.tools.find(tool => tool.name === 'approval_submit')
-  const submitted = JSON.parse(await submit.execute({
-    title: 'One batch',
-    items: [{ title: 'Action', summary: 'Do it', risk: 'low', payload: { id: 1 } }],
-  }, { agent: { id: 'session-plugin-test' } }))
+  const submission = {
+    title: 'One MR batch',
+    botId: 'bot-1',
+    roomId: 'room-1',
+    workId: 'W1',
+    items: [{ title: 'Merge !170', summary: 'Merge the reviewed head.', risk: 'low', payload: { mrn: '!170', headSha: 'a'.repeat(40) } }],
+  }
+  const submitted = JSON.parse(await submit.execute(submission, { agent: { id: 'session-plugin-test' } }))
   assert.equal(submitted.ok, true)
   assert.equal(submitted.items.length, 1)
+  const retried = JSON.parse(await submit.execute(submission, { agent: { id: 'session-plugin-test' } }))
+  assert.equal(retried.batchId, submitted.batchId)
 
   const show = fake.tools.find(tool => tool.name === 'approval_show')
   const shown = JSON.parse(await show.execute({ batchId: submitted.batchId }, {}))
@@ -79,7 +85,7 @@ test('registers exactly the five Bot tools and one authenticated route', async t
   }
   await fake.routes[0].handler({ url: '/approval-center/api/health', method: 'GET', headers: {} }, accepted)
   assert.equal(accepted.statusCode, 200)
-  assert.deepEqual(JSON.parse(accepted.body), { ok: true, schemaVersion: 1 })
+  assert.deepEqual(JSON.parse(accepted.body), { ok: true, schemaVersion: 2 })
 
   for (const cleanup of fake.cleanups.reverse()) {
     if (typeof cleanup === 'function') cleanup()

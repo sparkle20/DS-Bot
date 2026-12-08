@@ -12,7 +12,9 @@ This package is intentionally standalone. It does **not** integrate with the Inb
 - A right-sidebar page registered through the public `sidebarRightTabs` and `slots` APIs.
 - Per-item decisions: approve, reject, or request changes with a required comment.
 - `expectedRevision` and `payloadHash` checks on every decision.
-- Unit tests and a six-check smoke script.
+- Idempotent MR submission retries, keyed by origin and each item's `mrn` / `headSha`.
+- Explicit retryable `database_busy` errors when SQLite lock waits time out.
+- Unit tests and a seven-check smoke script.
 
 The page is a review surface only. It does not execute the approved action; execution remains the Bot's responsibility after it reads the decision.
 

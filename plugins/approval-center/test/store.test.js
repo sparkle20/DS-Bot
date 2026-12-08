@@ -1,7 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
 import { createStore } from '../src/store.js'
 import { decision, item, submitInput, temporaryDatabase } from './helpers.js'
+
+const MR_ORIGIN = { botId: 'bot-1', roomId: 'room-1', workId: 'W1', sessionId: 'session-1' }
+
+function mrSubmission(headSha = 'a'.repeat(40)) {
+  return {
+    title: 'Merge the current MR',
+    summary: 'Merge only the reviewed head.',
+    items: [item('Merge !170', { mrn: '!170', headSha })],
+  }
+}
 
 test('submits a batch and returns stable payload hashes', () => {
   const store = createStore(':memory:')
@@ -17,6 +28,79 @@ test('submits a batch and returns stable payload hashes', () => {
       botId: 'bot-1', roomId: 'room-1', workId: 'W1', sessionId: 'session-1',
     })
   } finally {
+    store.close()
+  }
+})
+
+test('an MR submission retry returns the original batch after a restart', (t) => {
+  const dbPath = temporaryDatabase(t)
+  const first = createStore(dbPath)
+  const submitted = first.submit(mrSubmission(), MR_ORIGIN)
+  first.close()
+
+  const reopened = createStore(dbPath)
+  const retried = reopened.submit(mrSubmission(), MR_ORIGIN)
+  assert.equal(retried.batchId, submitted.batchId)
+  assert.equal(retried.revision, 1)
+  assert.equal(retried.events.filter((event) => event.type === 'submitted').length, 1)
+  reopened.decide(decision(retried, retried.items[0].itemId, 'approved'))
+  const afterDecision = reopened.submit(mrSubmission(), MR_ORIGIN)
+  assert.equal(afterDecision.batchId, submitted.batchId)
+  assert.equal(afterDecision.status, 'approved')
+  assert.equal(afterDecision.revision, 2)
+  assert.equal(reopened.listBatches().length, 1)
+  reopened.close()
+})
+
+test('the MR submission key includes every origin, head, and item identity component', () => {
+  const store = createStore(':memory:')
+  const first = store.submit(mrSubmission(), MR_ORIGIN)
+  const newHead = store.submit(mrSubmission('b'.repeat(40)), MR_ORIGIN)
+  assert.notEqual(newHead.batchId, first.batchId)
+  for (const key of Object.keys(MR_ORIGIN)) {
+    const newOrigin = store.submit(mrSubmission(), { ...MR_ORIGIN, [key]: `${MR_ORIGIN[key]}-other` })
+    assert.notEqual(newOrigin.batchId, first.batchId)
+  }
+
+  const multipleItems = {
+    ...mrSubmission(),
+    items: [...mrSubmission().items, item('Merge !171', { mrn: '!171', headSha: 'a'.repeat(40) })],
+  }
+  const expanded = store.submit(multipleItems, MR_ORIGIN)
+  const expandedRetry = store.submit(multipleItems, MR_ORIGIN)
+  assert.notEqual(expanded.batchId, first.batchId)
+  assert.equal(expandedRetry.batchId, expanded.batchId)
+  assert.equal(store.listBatches(100).length, 7)
+  store.close()
+})
+
+test('generic submissions without MR identities retain their non-idempotent behavior', () => {
+  const store = createStore(':memory:')
+  const first = store.submit(submitInput(1))
+  const second = store.submit(submitInput(1))
+  assert.notEqual(second.batchId, first.batchId)
+  store.close()
+})
+
+test('a database lock timeout is an explicit retryable error', (t) => {
+  const dbPath = temporaryDatabase(t)
+  const locker = createStore(dbPath)
+  const store = createStore(dbPath)
+  try {
+    store.db.exec('PRAGMA busy_timeout = 1')
+    locker.db.exec('BEGIN IMMEDIATE')
+    assert.throws(
+      () => store.submit(submitInput(1)),
+      (error) => {
+        assert.equal(error.code, 'database_busy')
+        assert.equal(error.details.retryable, true)
+        assert.match(error.message, /retry/)
+        return true
+      },
+    )
+  } finally {
+    locker.db.exec('ROLLBACK')
+    locker.close()
     store.close()
   }
 })
@@ -94,6 +178,33 @@ test('rejects an empty changes-requested comment', () => {
   } finally {
     store.close()
   }
+})
+
+test('a v1 database keeps pending MR approvals idempotent after migration', (t) => {
+  const dbPath = temporaryDatabase(t)
+  const initial = createStore(dbPath)
+  const original = initial.submit(mrSubmission(), MR_ORIGIN)
+  initial.close()
+
+  const raw = new DatabaseSync(dbPath)
+  if (raw.prepare('PRAGMA user_version').get().user_version === 2) {
+    raw.exec(`
+      DROP INDEX batches_submission_key;
+      ALTER TABLE batches DROP COLUMN submission_key;
+      UPDATE batches SET schema_version = 1;
+      PRAGMA user_version = 1;
+    `)
+  }
+  raw.close()
+
+  const migrated = createStore(dbPath)
+  const beforeRetry = migrated.getBatch(original.batchId)
+  assert.equal(beforeRetry.schemaVersion, 2)
+  assert.equal(beforeRetry.status, 'pending')
+  const retried = migrated.submit(mrSubmission(), MR_ORIGIN)
+  assert.equal(retried.batchId, original.batchId)
+  assert.equal(migrated.listBatches().length, 1)
+  migrated.close()
 })
 
 test('revision invalidates every old expectedRevision', () => {

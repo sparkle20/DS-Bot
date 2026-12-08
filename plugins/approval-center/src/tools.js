@@ -21,7 +21,7 @@ export function createTools(store, defineTool) {
   return [
     defineTool({
       name: 'approval_submit',
-      description: 'Submit 1–20 items for the user to decide one by one in Approval Center. This only records a request; it never approves or executes anything.',
+      description: 'Submit 1–20 items for the user to decide one by one in Approval Center. MR payloads with mrn/headSha are idempotent for the same origin and item identities; retries return the existing batch. This only records a request; it never approves or executes anything.',
       parameters: {
         title: { type: 'string', required: true, description: 'Batch title' },
         summary: { type: 'string', description: 'Batch context and purpose' },

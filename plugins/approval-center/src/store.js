@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 export const MAX_BODY_BYTES = 64 * 1024
 export const MAX_PAYLOAD_BYTES = 32 * 1024
 
@@ -73,6 +73,28 @@ function payloadHash(item) {
   })).digest('hex')
 }
 
+function identityText(value) {
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value)
+  return ''
+}
+
+function submissionKey(origin, items) {
+  const identities = items.map(item => {
+    const payload = item.payload
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null
+    const mrn = identityText(payload.mrn)
+    const headSha = identityText(payload.headSha)
+    return mrn && headSha ? { mrn, headSha } : null
+  })
+  if (identities.some(identity => identity === null)) return null
+  return createHash('sha256').update(canonicalJson({ origin, items: identities })).digest('hex')
+}
+
+function isSqliteBusy(error) {
+  return error?.errcode === 5 || error?.errcode === 6
+}
+
 function normalizeItem(item, position, { existing = false } = {}) {
   if (item === null || typeof item !== 'object' || Array.isArray(item)) fail(`items[${position}] must be an object`)
   const normalized = {
@@ -118,55 +140,85 @@ export class ApprovalStore {
   }
 
   migrate() {
-    const current = this.db.prepare('PRAGMA user_version').get().user_version
-    if (current !== 0 && current !== SCHEMA_VERSION) throw new Error(`unsupported approval schema ${current}`)
-    if (current === SCHEMA_VERSION) return
-    this.db.exec(`
-      CREATE TABLE batches (
-        id TEXT PRIMARY KEY,
-        schema_version INTEGER NOT NULL,
-        title TEXT NOT NULL,
-        description TEXT NOT NULL DEFAULT '',
-        revision INTEGER NOT NULL,
-        mode TEXT NOT NULL,
-        status TEXT NOT NULL,
-        origin_bot_id TEXT,
-        origin_room_id TEXT,
-        origin_work_id TEXT,
-        origin_session_id TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      CREATE TABLE items (
-        id TEXT PRIMARY KEY,
-        batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-        position INTEGER NOT NULL,
-        title TEXT NOT NULL,
-        summary TEXT NOT NULL,
-        risk TEXT NOT NULL,
-        payload_hash TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        status TEXT NOT NULL,
-        decision TEXT,
-        comment TEXT,
-        decided_at TEXT,
-        decided_by TEXT,
-        UNIQUE(batch_id, position)
-      );
-      CREATE INDEX items_batch ON items(batch_id, position);
-      CREATE TABLE events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-        item_id TEXT,
-        type TEXT NOT NULL,
-        revision INTEGER NOT NULL,
-        actor_json TEXT NOT NULL,
-        data_json TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-      CREATE INDEX events_batch ON events(batch_id, id);
-      PRAGMA user_version = ${SCHEMA_VERSION};
-    `)
+    this.transaction(() => {
+      const current = this.db.prepare('PRAGMA user_version').get().user_version
+      if (![0, 1, SCHEMA_VERSION].includes(current)) throw new Error(`unsupported approval schema ${current}`)
+      if (current === SCHEMA_VERSION) return
+      if (current === 0) {
+        this.db.exec(`
+          CREATE TABLE batches (
+            id TEXT PRIMARY KEY,
+            schema_version INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            submission_key TEXT,
+            revision INTEGER NOT NULL,
+            mode TEXT NOT NULL,
+            status TEXT NOT NULL,
+            origin_bot_id TEXT,
+            origin_room_id TEXT,
+            origin_work_id TEXT,
+            origin_session_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE TABLE items (
+            id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            risk TEXT NOT NULL,
+            payload_hash TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            decision TEXT,
+            comment TEXT,
+            decided_at TEXT,
+            decided_by TEXT,
+            UNIQUE(batch_id, position)
+          );
+          CREATE INDEX items_batch ON items(batch_id, position);
+          CREATE TABLE events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+            item_id TEXT,
+            type TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            actor_json TEXT NOT NULL,
+            data_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX events_batch ON events(batch_id, id);
+        `)
+      } else {
+        this.db.exec('ALTER TABLE batches ADD COLUMN submission_key TEXT')
+        this.backfillSubmissionKeys()
+      }
+      this.db.exec('CREATE UNIQUE INDEX batches_submission_key ON batches(submission_key)')
+      this.db.prepare('UPDATE batches SET schema_version = ?').run(SCHEMA_VERSION)
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+    })
+  }
+
+  backfillSubmissionKeys() {
+    const batches = this.db.prepare(`SELECT id, origin_bot_id, origin_room_id, origin_work_id, origin_session_id
+      FROM batches WHERE submission_key IS NULL ORDER BY created_at, id`).all()
+    const update = this.db.prepare('UPDATE batches SET submission_key = ? WHERE id = ?')
+    const seen = new Set()
+    for (const batch of batches) {
+      const items = this.db.prepare('SELECT payload_json FROM items WHERE batch_id = ? ORDER BY position').all(batch.id)
+        .map(item => ({ payload: parseJson(item.payload_json) }))
+      const key = submissionKey({
+        botId: batch.origin_bot_id,
+        roomId: batch.origin_room_id,
+        workId: batch.origin_work_id,
+        sessionId: batch.origin_session_id,
+      }, items)
+      if (!key || seen.has(key)) continue
+      update.run(key, batch.id)
+      seen.add(key)
+    }
   }
 
   close() {
@@ -174,13 +226,16 @@ export class ApprovalStore {
   }
 
   transaction(run) {
-    this.db.exec('BEGIN IMMEDIATE')
     try {
+      this.db.exec('BEGIN IMMEDIATE')
       const result = run()
       this.db.exec('COMMIT')
       return result
     } catch (error) {
       try { this.db.exec('ROLLBACK') } catch {}
+      if (isSqliteBusy(error)) {
+        throw new ApprovalError('database_busy', 'database is busy; retry the request', { retryable: true })
+      }
       throw error
     }
   }
@@ -190,19 +245,27 @@ export class ApprovalStore {
     const title = text(input.title, 'title', { required: true, max: 200 })
     const description = text(input.summary, 'summary', { max: 4000 })
     const items = normalizeItems(input.items)
+    const normalizedOrigin = {
+      botId: text(origin.botId, 'origin.botId', { max: 200 }) || null,
+      roomId: text(origin.roomId, 'origin.roomId', { max: 200 }) || null,
+      workId: text(origin.workId, 'origin.workId', { max: 200 }) || null,
+      sessionId: text(origin.sessionId, 'origin.sessionId', { max: 200 }) || null,
+    }
+    const key = submissionKey(normalizedOrigin, items)
     const batchId = `b_${randomUUID()}`
     const timestamp = now()
     const normalizedActor = actorOf(actor)
-    this.transaction(() => {
+    const storedBatchId = this.transaction(() => {
+      if (key) {
+        const existing = this.db.prepare('SELECT id FROM batches WHERE submission_key = ?').get(key)
+        if (existing) return existing.id
+      }
       this.db.prepare(`INSERT INTO batches (
-        id, schema_version, title, description, revision, mode, status,
+        id, schema_version, title, description, submission_key, revision, mode, status,
         origin_bot_id, origin_room_id, origin_work_id, origin_session_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 1, 'per_item', 'pending', ?, ?, ?, ?, ?, ?)`).run(
-        batchId, SCHEMA_VERSION, title, description,
-        text(origin.botId, 'origin.botId', { max: 200 }) || null,
-        text(origin.roomId, 'origin.roomId', { max: 200 }) || null,
-        text(origin.workId, 'origin.workId', { max: 200 }) || null,
-        text(origin.sessionId, 'origin.sessionId', { max: 200 }) || null,
+      ) VALUES (?, ?, ?, ?, ?, 1, 'per_item', 'pending', ?, ?, ?, ?, ?, ?)`).run(
+        batchId, SCHEMA_VERSION, title, description, key,
+        normalizedOrigin.botId, normalizedOrigin.roomId, normalizedOrigin.workId, normalizedOrigin.sessionId,
         timestamp, timestamp,
       )
       const insert = this.db.prepare(`INSERT INTO items (
@@ -212,8 +275,9 @@ export class ApprovalStore {
         insert.run(`i_${randomUUID()}`, batchId, position, item.title, item.summary, item.risk, item.payloadHash, JSON.stringify(item.payload))
       }
       this.insertEvent(batchId, null, 'submitted', 1, normalizedActor, { title, itemCount: items.length }, timestamp)
+      return batchId
     })
-    return this.getBatch(batchId)
+    return this.getBatch(storedBatchId)
   }
 
   revise(input, actor = { kind: 'bot', via: 'tool' }) {
