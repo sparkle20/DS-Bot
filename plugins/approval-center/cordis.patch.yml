@@ -1,0 +1,3 @@
+- insert:
+    - id: dsbot-approval-center
+      name: '@local/dsbot-approval-center'

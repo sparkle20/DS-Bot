@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Approval Center",
+    "description": "Review Bot-submitted actions item by item in the right sidebar.",
+    "detail": "docs/DETAIL.md"
+  }
+}

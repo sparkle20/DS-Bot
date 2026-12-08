@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "审批中心",
+    "description": "在右侧边栏逐项审核 Bot 提交的操作。",
+    "detail": "docs/DETAIL.md"
+  }
+}
