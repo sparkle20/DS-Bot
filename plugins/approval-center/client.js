@@ -42,6 +42,15 @@ window.__ModuleLoader__.load({
       .dac-item-head { display: flex; align-items: flex-start; gap: 8px; }
       .dac-item-title { font-weight: 600; flex: 1; overflow-wrap: anywhere; }
       .dac-item-summary { margin: 4px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .dac-merge { margin: 0 0 10px; padding: 8px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 6px; background: var(--dsw-alias-bg-layer-2); }
+      .dac-merge-title { margin-bottom: 6px; font-weight: 600; }
+      .dac-merge-facts { margin: 0; }
+      .dac-fact { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 2px 8px; margin-top: 4px; }
+      .dac-fact dt { color: var(--dsw-alias-label-secondary); }
+      .dac-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+      .dac-fact a { color: var(--dsw-alias-state-business-primary); }
+      .dac-sha { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
+      .dac-evidence + .dac-evidence { margin-top: 3px; }
       .dac-badge { display: inline-block; border-radius: 999px; padding: 1px 7px; font-size: 11px; white-space: nowrap; border: 1px solid var(--dsw-alias-border-l3); color: var(--dsw-alias-label-secondary); }
       .dac-badge-approved { color: var(--dsw-alias-state-success-primary); border-color: var(--dsw-alias-state-success-primary); }
       .dac-badge-rejected { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); }
@@ -74,6 +83,66 @@ window.__ModuleLoader__.load({
 
     function Badge({ status }) {
       return h('span', { className: `dac-badge dac-badge-${status}` }, label(status))
+    }
+
+    function displayValue(value) {
+      if (value === null || value === undefined) return ''
+      if (typeof value === 'object') return JSON.stringify(value)
+      return String(value)
+    }
+
+    function httpUrl(value) {
+      if (typeof value !== 'string') return ''
+      try {
+        const parsed = new URL(value)
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : ''
+      } catch {
+        return ''
+      }
+    }
+
+    function Fact({ name, value, href = '', code = false }) {
+      const content = href
+        ? h('a', { href, target: '_blank', rel: 'noreferrer noopener' }, value)
+        : code ? h('code', { className: 'dac-sha' }, value) : value
+      return h('div', { className: 'dac-fact' },
+        h('dt', null, name),
+        h('dd', null, content),
+      )
+    }
+
+    function MergeAuthorization({ payload }) {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+      const mrnValue = displayValue(payload.mrn).replace(/^!/, '')
+      const mrn = mrnValue ? `!${mrnValue}` : ''
+      const headSha = displayValue(payload.headSha)
+      const ciRunId = displayValue(payload.ciRunId)
+      const ci = [displayValue(payload.ciVerdict), ciRunId ? `run ${ciRunId}` : ''].filter(Boolean).join(' · ')
+      const tester = displayValue(payload.testerVerdict)
+      const evidenceRefs = (Array.isArray(payload.evidenceRef) ? payload.evidenceRef : [payload.evidenceRef])
+        .map(displayValue).filter(Boolean)
+      if (![mrn, headSha, ci, tester, ...evidenceRefs].some(Boolean)) return null
+
+      return h('section', { className: 'dac-merge', 'aria-label': 'Merge authorization' },
+        h('div', { className: 'dac-merge-title' }, 'Merge authorization'),
+        h('dl', { className: 'dac-merge-facts' },
+          mrn ? h(Fact, { name: 'MR', value: mrn, href: httpUrl(payload.mrUrl) }) : null,
+          headSha ? h(Fact, { name: 'Head SHA', value: headSha, code: true }) : null,
+          ci ? h(Fact, { name: 'CI', value: ci, href: httpUrl(payload.ciUrl) }) : null,
+          tester ? h(Fact, { name: 'Tester', value: tester, href: httpUrl(payload.testerUrl) }) : null,
+          evidenceRefs.length > 0 ? h('div', { className: 'dac-fact' },
+            h('dt', null, 'Evidence'),
+            h('dd', null, evidenceRefs.map((reference, index) => {
+              const href = httpUrl(reference)
+              return h('div', { className: 'dac-evidence', key: `${index}-${reference}` },
+                href
+                  ? h('a', { href, target: '_blank', rel: 'noreferrer noopener' }, reference)
+                  : h('span', null, reference),
+              )
+            })),
+          ) : null,
+        ),
+      )
     }
 
     async function request(path, options) {
@@ -185,6 +254,7 @@ window.__ModuleLoader__.load({
             h(Badge, { status: item.status }),
           ),
           h('div', { className: 'dac-item-summary' }, item.summary),
+          h(MergeAuthorization, { payload: item.payload }),
           item.status === 'pending'
             ? h(React.Fragment, null,
                 h('textarea', {
@@ -218,7 +288,8 @@ window.__ModuleLoader__.load({
               ),
           clarification.map(event => h('div', { className: 'dac-clarify', key: event.eventId }, `Question: ${event.data.question}`)),
           h('details', { className: 'dac-payload' },
-            h('summary', null, `payloadHash ${item.payloadHash.slice(0, 16)}…`),
+            h('summary', null, 'Payload and hash'),
+            h('div', null, `payloadHash ${item.payloadHash}`),
             h('pre', null, item.payload === null ? '(no payload)' : JSON.stringify(item.payload, null, 2)),
           ),
         )

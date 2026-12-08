@@ -40,6 +40,8 @@ Out of scope for P1:
 
 The page uses the public `sidebarRightTabs` and `slots` APIs. It is not a Host-served HTML page and does not use an iframe. The Host owns the authoritative state; the browser polls a read-only snapshot and posts decisions.
 
+Actionable batches open by default. For MR authorization payloads, the page places `mrn`, the complete `headSha`, `ciRunId` / `ciVerdict`, `testerVerdict`, and `evidenceRef` directly before the decision controls. HTTP(S) evidence references become external links with opener isolation; other references remain plain text. The complete `payloadHash` remains available in the payload details. Generic approvals without these fields keep the original layout.
+
 ## Data model
 
 SQLite tables:
@@ -128,7 +130,8 @@ Unexpected errors are logged to stderr only; response bodies do not include inte
 - payload mismatch;
 - HTTP status mapping and malformed requests;
 - plugin registration, route prefix, and authentication rejection;
-- manifest and client-bundle static checks.
+- manifest and client-bundle static checks;
+- rendered MR identity, complete head SHA, CI/Tester verdicts, evidence-link safety, and default batch expansion.
 
 `npm run smoke` runs the six acceptance checks:
 
@@ -139,4 +142,4 @@ Unexpected errors are logged to stderr only; response bodies do not include inte
 5. an already approved item cannot be changed;
 6. a pending batch survives the parent process closing its server and store, followed by an independent Node.js process reopening the same database.
 
-The browser page itself is not driven by a browser automation tool in this environment. The client bundle is syntax-checked and its registration code is covered structurally; visual behavior must be checked once in a real DSH Web session after the user approves installation.
+The browser page itself is not driven by a browser automation tool in this environment. The client bundle is syntax-checked and rendered with a small React test double to verify field order, links, and expansion; visual behavior must be checked once in a real DSH Web session after the updated plugin is installed.
